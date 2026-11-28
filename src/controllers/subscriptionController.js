@@ -20,7 +20,7 @@ const TIERS = {
   },
   pro: {
     name: 'Pro',
-    features: ['Direct messages (DM)', 'Direct pings to non-friends', '5 creates / week', '7 joins / week'],
+    features: ['Direct messages (DM)', 'Direct pings to non-friends', '7 creates / week', '5 joins / week'],
   },
   premium: {
     name: 'Premium',

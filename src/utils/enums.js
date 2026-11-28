@@ -39,7 +39,7 @@ const SUBSCRIPTION_TIER = ['free', 'pro', 'premium'];
  */
 const SUBSCRIPTION_PLANS = {
   pro_weekly:    { planId: 'pro_weekly',    tier: 'pro',     label: 'Pro Weekly',     intervalLabel: '1 week',   amountMinor: 6900,   durationDays: 7 },
-  pro_monthly:   { planId: 'pro_monthly',   tier: 'pro',     label: 'Pro Monthly',    intervalLabel: '1 month',  amountMinor: 19900,  durationDays: 30 },
+  pro_monthly:   { planId: 'pro_monthly',   tier: 'pro',     label: 'Pro Monthly',    intervalLabel: '1 month',  amountMinor: 24900,  durationDays: 30 },
   pro_3m:        { planId: 'pro_3m',        tier: 'pro',     label: 'Pro 3 Months',   intervalLabel: '3 months', amountMinor: 14900,  durationDays: 90 },
   pro_yearly:    { planId: 'pro_yearly',    tier: 'pro',     label: 'Pro Yearly',     intervalLabel: '1 year',   amountMinor: 99900,  durationDays: 365 },
   premium_weekly:{ planId: 'premium_weekly',tier: 'premium', label: 'Premium Weekly', intervalLabel: '1 week',   amountMinor: 14900,  durationDays: 7 },
@@ -60,8 +60,9 @@ const TIER_ENTITLEMENTS = {
     createSquad: false,
   },
   pro: {
-    createPerWeek: 5,
-    joinPerWeek: 7,
+    // Per the Free-vs-Pro spec: 7 creates, 5 joins (these were inverted before).
+    createPerWeek: 7,
+    joinPerWeek: 5,
     dm: true,
     directPing: true,
     unlimitedPings: false,
