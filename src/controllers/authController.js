@@ -17,6 +17,50 @@ const {
 } = require('../services/tokenService');
 const { signAdminToken } = require('../services/adminTokenService');
 
+/** True only when a demo account is configured AND this is it. */
+function isDemoAccount(phone) {
+  return !!env.DEMO_PHONE && !!env.DEMO_OTP && phone === env.DEMO_PHONE;
+}
+
+/**
+ * Gives the store-review account a complete, verified profile so a reviewer
+ * lands straight in the app. Without this they would be pushed into profile
+ * setup and then blocked by assertVerified from creating or joining a Ping,
+ * and would reasonably conclude the app is broken.
+ *
+ * Deliberately grants no elevated role — this is an ordinary user.
+ */
+async function ensureDemoProfile(user) {
+  if (user.displayName && user.verificationStatus === 'verified') return user;
+
+  user.displayName = user.displayName || 'Ping Demo';
+  user.gender = user.gender || 'other';
+  user.city = user.city || 'Bengaluru';
+  user.dob = user.dob || new Date('1996-04-12T00:00:00.000Z'); // comfortably 18+
+  user.bio = user.bio || 'Demo account for app review.';
+  user.hobbies = user.hobbies?.length ? user.hobbies : ['Coffee', 'Music', 'Travel'];
+  user.verificationStatus = 'verified';
+  user.verifiedAt = user.verifiedAt || new Date();
+  if ((user.trustRate ?? 0) < 70) user.trustRate = 70;
+
+  if (!user.username) {
+    const candidate = 'ping_demo';
+    const taken = await User.exists({ username: candidate, _id: { $ne: user._id } });
+    if (!taken) user.username = candidate;
+  }
+
+  try {
+    await user.save();
+  } catch (e) {
+    // A unique-index clash must not block the reviewer from signing in.
+    if (e.code === 11000) {
+      user.username = undefined;
+      await user.save();
+    } else throw e;
+  }
+  return user;
+}
+
 function deviceInfoFrom(req) {
   return {
     platform: req.body?.device?.platform || null,
@@ -35,18 +79,21 @@ const requestOtp = asyncHandler(async (req, res) => {
 
   // Hardcoded admin bypass — skip SMS, use fixed OTP
   const isAdminPhone = phone === env.ADMIN_PHONE;
+  // Store-review demo account — same SMS skip, no admin privileges.
+  const isDemoPhone = isDemoAccount(phone);
+  const isBypass = isAdminPhone || isDemoPhone;
 
-  if (!isAdminPhone) {
+  if (!isBypass) {
     if (otpStore.isOnCooldown(phone)) {
       const wait = otpStore.cooldownTtl(phone);
       throw AppError.tooMany('otp_cooldown', `Try again in ${wait}s`);
     }
   }
 
-  const code = isAdminPhone ? env.ADMIN_OTP : generateOtp();
+  const code = isAdminPhone ? env.ADMIN_OTP : isDemoPhone ? env.DEMO_OTP : generateOtp();
   const expiresAt = new Date(Date.now() + env.OTP_TTL_SECONDS * 1000);
 
-  if (!isAdminPhone) {
+  if (!isBypass) {
     const codeHash = await hashOtp(code);
     otpStore.setChallenge(phone, { codeHash, expiresAt: expiresAt.getTime(), requestIp: req.ip });
     otpStore.setCooldown(phone);
@@ -80,6 +127,11 @@ const verifyOtpAndLogin = asyncHandler(async (req, res) => {
   if (phone === env.ADMIN_PHONE) {
     if (code !== env.ADMIN_OTP) {
       throw AppError.unauthorized('otp_incorrect', 'Incorrect admin code');
+    }
+  } else if (isDemoAccount(phone)) {
+    // Store-review demo account — fixed code, ordinary user, no admin token.
+    if (code !== env.DEMO_OTP) {
+      throw AppError.unauthorized('otp_incorrect', 'Incorrect code');
     }
   } else {
     const challenge = otpStore.getChallenge(phone);
@@ -117,6 +169,13 @@ const verifyOtpAndLogin = asyncHandler(async (req, res) => {
     if (!user.phoneVerifiedAt) user.phoneVerifiedAt = new Date();
     user.lastActiveAt = new Date();
     await user.save();
+  }
+
+  // Reviewers must land in a working app, not in onboarding. Runs on every
+  // demo sign-in so the account self-heals if a reviewer deletes it.
+  if (isDemoAccount(phone)) {
+    user = await ensureDemoProfile(user);
+    isNewUser = false;
   }
 
   const accessToken = signAccessToken(user);

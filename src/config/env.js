@@ -38,6 +38,12 @@ function readEnv() {
     ADMIN_PHONE: process.env.ADMIN_PHONE || '+919090909090',
     ADMIN_OTP: process.env.ADMIN_OTP || '123456',
 
+    // Store-review demo account. Skips SMS with a fixed code, like the admin
+    // bypass, but grants NO admin privileges — it is an ordinary user.
+    // Intentionally no default: leaving DEMO_PHONE unset disables it entirely.
+    DEMO_PHONE: process.env.DEMO_PHONE || '',
+    DEMO_OTP: process.env.DEMO_OTP || '',
+
     R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID || '',
     R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID || '',
     R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY || '',
