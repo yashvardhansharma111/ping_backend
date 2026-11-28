@@ -12,6 +12,7 @@ const Appeal = require('../../models/Appeal');
 const auditLogger = require('../../services/auditLogger');
 const { notifyUser } = require('../../services/notificationService');
 const { revokeAllForUser } = require('../../services/tokenService');
+const { purgeUserData } = require('../../services/accountDeletion');
 
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
 const STRIKE_3_BAN_DAYS = 7;
@@ -225,45 +226,7 @@ const deleteUser = asyncHandler(async (req, res) => {
   const user = await User.findById(id);
   if (!user) throw AppError.notFound('user_not_found');
 
-  await revokeAllForUser(id, 'admin_delete');
-
-  const Friendship = require('../../models/Friendship');
-  const Highlight = require('../../models/Highlight');
-  const WantToVisit = require('../../models/WantToVisit');
-  const ContactImported = require('../../models/ContactImported');
-  const ActivityEvent = require('../../models/ActivityEvent');
-  const ActivitySeries = require('../../models/ActivitySeries');
-  const Rating = require('../../models/Rating');
-  const Message = require('../../models/Message');
-  const ChatRoom = require('../../models/ChatRoom');
-  const Squad = require('../../models/Squad');
-  const Report = require('../../models/Report');
-
-  await Promise.all([
-    Friendship.deleteMany({ $or: [{ userA: id }, { userB: id }] }),
-    Highlight.deleteMany({ userId: id }),
-    WantToVisit.deleteMany({ userId: id }),
-    ContactImported.deleteMany({ ownerId: id }),
-    ActivityEvent.deleteMany({ userId: id }),
-    ActivitySeries.deleteMany({ creatorId: id }),
-    Ad.deleteMany({ userId: id }),
-    Appeal.deleteMany({ userId: id }),
-    Warning.deleteMany({ userId: id }),
-    Ban.deleteMany({ userId: id }),
-    Rating.deleteMany({ $or: [{ rater: id }, { ratee: id }] }),
-    Report.deleteMany({ $or: [{ reporterId: id }, { targetUserId: id }] }),
-    Activity.deleteMany({ creatorId: id }),
-    Squad.deleteMany({ ownerId: id }),
-  ]);
-
-  await Promise.all([
-    Activity.updateMany({ 'participants.userId': id }, { $pull: { participants: { userId: id } } }),
-    Message.updateMany({ senderId: id, deletedAt: null }, { $set: { deletedAt: new Date(), body: '', mediaUrl: null } }),
-    ChatRoom.updateMany({ participantIds: id }, { $pull: { participantIds: id } }),
-    Squad.updateMany({ memberIds: id }, { $pull: { memberIds: id } }),
-  ]);
-  await ChatRoom.deleteMany({ kind: 'dm', participantIds: { $size: 0 } });
-  await User.deleteOne({ _id: id });
+  await purgeUserData(id, 'admin_delete');
 
   await auditLogger.record({
     admin: req.admin, req, action: 'account_deleted',

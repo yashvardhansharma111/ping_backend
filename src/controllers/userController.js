@@ -5,21 +5,19 @@ const v = require('../utils/validate');
 const User = require('../models/User');
 const Friendship = require('../models/Friendship');
 const Activity = require('../models/Activity');
-const ActivityEvent = require('../models/ActivityEvent');
-const ActivitySeries = require('../models/ActivitySeries');
-const Highlight = require('../models/Highlight');
-const WantToVisit = require('../models/WantToVisit');
-const ContactImported = require('../models/ContactImported');
-const Ad = require('../models/Ad');
-const Appeal = require('../models/Appeal');
-const Warning = require('../models/Warning');
-const Ban = require('../models/Ban');
-const Rating = require('../models/Rating');
-const Message = require('../models/Message');
-const ChatRoom = require('../models/ChatRoom');
-const Squad = require('../models/Squad');
-const Report = require('../models/Report');
-const { revokeAllForUser } = require('../services/tokenService');
+const { purgeUserData } = require('../services/accountDeletion');
+
+// Ping is an 18+ service (Terms §2, Play "User Generated Content" policy).
+const MIN_AGE = 18;
+
+/** Whole years elapsed since `d`, calendar-correct. */
+function yearsSince(d) {
+  const now = new Date();
+  let age = now.getUTCFullYear() - d.getUTCFullYear();
+  const m = now.getUTCMonth() - d.getUTCMonth();
+  if (m < 0 || (m === 0 && now.getUTCDate() < d.getUTCDate())) age -= 1;
+  return age;
+}
 
 // Fields the user can edit on their own profile.
 const EDITABLE_FIELDS = [
@@ -60,6 +58,10 @@ const updateMe = asyncHandler(async (req, res) => {
   if (req.body.dob !== undefined) {
     const d = req.body.dob ? new Date(req.body.dob) : null;
     if (d && Number.isNaN(d.getTime())) throw AppError.badRequest('invalid_dob', 'dob is invalid');
+    // Ping is an 18+ service — enforce it server-side, not just in the UI.
+    if (d && yearsSince(d) < MIN_AGE) {
+      throw AppError.badRequest('underage', `You must be at least ${MIN_AGE} to use Ping`);
+    }
     update.dob = d;
   }
   if (req.body.gender !== undefined) {
@@ -273,52 +275,9 @@ const removeFcmToken = asyncHandler(async (req, res) => {
 });
 
 // DELETE /api/v1/users/me  — hard-delete account + cascade cleanup
+// The cascade lives in services/accountDeletion so the admin delete shares it.
 const deleteMe = asyncHandler(async (req, res) => {
-  const uid = req.userId;
-
-  await revokeAllForUser(uid, 'account_deleted');
-
-  await Promise.all([
-    Friendship.deleteMany({ $or: [{ userA: uid }, { userB: uid }] }),
-    Highlight.deleteMany({ userId: uid }),
-    WantToVisit.deleteMany({ userId: uid }),
-    ContactImported.deleteMany({ ownerId: uid }),
-    ActivityEvent.deleteMany({ userId: uid }),
-    ActivitySeries.deleteMany({ creatorId: uid }),
-    Ad.deleteMany({ userId: uid }),
-    Appeal.deleteMany({ userId: uid }),
-    Warning.deleteMany({ userId: uid }),
-    Ban.deleteMany({ userId: uid }),
-    Rating.deleteMany({ $or: [{ rater: uid }, { ratee: uid }] }),
-    Report.deleteMany({ $or: [{ reporterId: uid }, { targetUserId: uid }] }),
-    Activity.deleteMany({ creatorId: uid }),
-    Squad.deleteMany({ ownerId: uid }),
-  ]);
-
-  await Promise.all([
-    Activity.updateMany(
-      { 'participants.userId': uid },
-      { $pull: { participants: { userId: uid } } },
-    ),
-    Message.updateMany(
-      { senderId: uid, deletedAt: null },
-      { $set: { deletedAt: new Date(), body: '', mediaUrl: null } },
-    ),
-    ChatRoom.updateMany(
-      { participantIds: uid },
-      { $pull: { participantIds: uid } },
-    ),
-    Squad.updateMany(
-      { memberIds: uid },
-      { $pull: { memberIds: uid } },
-    ),
-  ]);
-
-  await ChatRoom.deleteMany({ kind: 'dm', participantIds: { $size: 0 } });
-
-  // Hard delete — phone number is free for a fresh signup; no "Deleted user" row left
-  await User.deleteOne({ _id: uid });
-
+  await purgeUserData(req.userId, 'account_deleted');
   res.json({ ok: true });
 });
 
