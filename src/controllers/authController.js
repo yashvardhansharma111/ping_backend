@@ -97,20 +97,28 @@ const requestOtp = asyncHandler(async (req, res) => {
     const codeHash = await hashOtp(code);
     otpStore.setChallenge(phone, { codeHash, expiresAt: expiresAt.getTime(), requestIp: req.ip });
     otpStore.setCooldown(phone);
-    // SMS disabled for development — code is returned in response when OTP_DEBUG=true
-    // const smsResult = await sendOtpSms(phone, code);
-    // if (!smsResult.delivered) {
-    //   otpStore.consumeChallenge(phone);
-    //   otpStore.deleteCooldown(phone);
-    //   throw new AppError(503, 'sms_failed', 'Could not send OTP. Please try again.');
-    // }
+
+    const smsResult = await sendOtpSms(phone, code);
+    if (!smsResult.delivered) {
+      // Clear the challenge so the user can retry immediately rather than
+      // waiting out a cooldown for a code that was never delivered.
+      otpStore.consumeChallenge(phone);
+      otpStore.deleteCooldown(phone);
+      throw new AppError(503, 'sms_failed', 'Could not send OTP. Please try again.');
+    }
   }
+
+  // Never echo a real user's code in production, whatever OTP_DEBUG is set to.
+  // Returning it makes account takeover a two-request exercise for anyone who
+  // knows a phone number. The admin bypass code is a fixed, operator-known
+  // value, so it is safe to return and is how the admin signs in.
+  const mayRevealCode = isAdminPhone || (env.OTP_DEBUG && !env.isProd);
 
   res.json({
     ok: true,
     phone,
     expiresAt,
-    code: (env.OTP_DEBUG || isAdminPhone) ? code : undefined,
+    code: mayRevealCode ? code : undefined,
   });
 });
 
