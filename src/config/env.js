@@ -46,8 +46,10 @@ function readEnv() {
 
     // --- SMEPay (smepay.io) ---
     // PAYMENT_GATEWAY selects which gateway new orders use: 'smepay' | 'razorpay'.
-    // Razorpay is left wired up so switching back is one env var.
-    PAYMENT_GATEWAY: process.env.PAYMENT_GATEWAY || 'razorpay',
+    // SMEPay is the default because it is the only approved merchant account.
+    // The Razorpay path is still wired up but its account is NOT approved and
+    // the configured keys are test keys, so selecting it will not take money.
+    PAYMENT_GATEWAY: process.env.PAYMENT_GATEWAY || 'smepay',
     SMEPAY_CLIENT_ID: process.env.SMEPAY_CLIENT_ID || '',
     SMEPAY_CLIENT_SECRET: process.env.SMEPAY_CLIENT_SECRET || '',
     SMEPAY_ENV: process.env.SMEPAY_ENV === 'live' ? 'live' : 'test',
