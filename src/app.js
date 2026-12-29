@@ -90,6 +90,95 @@ function buildApp() {
   // confirmPayment() re-checks with their status API before anything is granted.
   // Needs express.json, so it is mounted after it — see further down.
 
+  // ── Hosted SMEPay checkout page ─────────────────────────────────────────────
+  // SMEPay's own link.smepay.in page has no way to send the customer back to
+  // the app — their create API has no return/redirect field. Their checkout
+  // widget does expose onSuccess/onFailure, so we host the widget ourselves and
+  // deep-link back into the app from those callbacks. The app needs no change
+  // for this: it already opens whatever checkoutUrl the order response carries.
+  app.get('/smepay/pay', (req, res) => {
+    const slug = String(req.query.slug || '');
+    // Keep it strict — the slug is interpolated into a script, and this is the
+    // only thing standing between a query string and script injection.
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(slug)) {
+      return res.status(400).type('text/plain').send('Invalid or missing slug');
+    }
+
+    // Never reflect caller-supplied text into the page; pick from a fixed map.
+    const RETURNS = {
+      subscription: 'ping://subscription?paid=1',
+      ad: 'ping://ads?paid=1',
+    };
+    const purpose = RETURNS[req.query.purpose] ? req.query.purpose : 'subscription';
+    const returnUrl = RETURNS[purpose];
+    const failUrl = `${returnUrl.split('?')[0]}?paid=0`;
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Complete your payment</title>
+  <script src="https://typof.co/smepay/checkout-v2.js"></script>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#080815;
+      color:#F1F0FF;min-height:100vh;display:flex;flex-direction:column;align-items:center;
+      justify-content:center;padding:24px;gap:18px;text-align:center}
+    .logo{font-size:30px;font-weight:800;letter-spacing:-1px}
+    .logo span{color:#A78BFA}
+    .msg{font-size:15px;color:#9490C0;line-height:1.5;max-width:320px}
+    button{margin-top:6px;height:50px;padding:0 28px;background:#7C3AED;color:#fff;border:none;
+      border-radius:12px;font-size:16px;font-weight:700;cursor:pointer}
+    .err{color:#EF4444;font-size:14px}
+  </style>
+</head>
+<body>
+  <div class="logo">ping<span>.</span></div>
+  <div class="msg" id="msg">Opening secure UPI checkout…</div>
+  <button id="retry" style="display:none" onclick="launch()">Try again</button>
+  <script>
+    var SLUG = ${JSON.stringify(slug)};
+    var RETURN_URL = ${JSON.stringify(returnUrl)};
+    var FAIL_URL = ${JSON.stringify(failUrl)};
+    var msg = document.getElementById('msg');
+    var retry = document.getElementById('retry');
+
+    function back(url, text) {
+      msg.textContent = text;
+      retry.style.display = 'none';
+      // Hand control back to the app; it re-checks the subscription on return.
+      setTimeout(function () { window.location.href = url; }, 700);
+    }
+
+    function launch() {
+      retry.style.display = 'none';
+      if (!window.smepayCheckout) {
+        msg.innerHTML = '<span class="err">Could not load the payment widget.</span>';
+        retry.style.display = 'inline-block';
+        return;
+      }
+      msg.textContent = 'Complete the payment in the window above.';
+      window.smepayCheckout({
+        slug: SLUG,
+        onSuccess: function () { back(RETURN_URL, 'Payment successful! Taking you back to Ping…'); },
+        onFailure: function () {
+          msg.innerHTML = '<span class="err">Payment was not completed.</span>';
+          retry.style.display = 'inline-block';
+          // Leave the user a way back even if they do not retry.
+          setTimeout(function () {
+            if (retry.style.display !== 'none') window.location.href = FAIL_URL;
+          }, 8000);
+        },
+      });
+    }
+    window.addEventListener('load', function () { setTimeout(launch, 300); });
+  </script>
+</body>
+</html>`);
+  });
+
   // ── Hosted Razorpay checkout page (opened via expo-web-browser) ─────────────
   app.get('/pay', (req, res) => {
     const { orderId, amount, keyId, adId, name, purpose } = req.query;

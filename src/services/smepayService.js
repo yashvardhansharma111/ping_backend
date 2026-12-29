@@ -211,7 +211,15 @@ async function createOrder({
     payment.rawCreate = order;
     await payment.save();
 
-    return { payment, checkoutUrl: order.payment_url };
+    // Hand back OUR page, not SMEPay's link.smepay.in one. Theirs has no way to
+    // return the customer to the app — the create API has no redirect field —
+    // so the user would be stranded in the browser. Ours hosts the same widget
+    // and deep-links back into the app from its onSuccess/onFailure callbacks.
+    const checkoutUrl =
+      `${env.API_BASE_URL}/smepay/pay?slug=${encodeURIComponent(order.order_slug)}` +
+      `&purpose=${purpose === 'ad' ? 'ad' : 'subscription'}`;
+
+    return { payment, checkoutUrl };
   } catch (err) {
     // Leave no orphan 'created' row pointing at an order that never existed.
     payment.status = 'failed';
