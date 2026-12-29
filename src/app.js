@@ -152,6 +152,30 @@ function buildApp() {
       setTimeout(function () { window.location.href = url; }, 700);
     }
 
+    // Belt and braces. The widget's onSuccess can be missed: on mobile this tab
+    // is backgrounded while the user is inside GPay/PhonePe, and a suspended
+    // page may never receive that postMessage. Poll the server too, so the
+    // return to the app happens whichever signal arrives first.
+    var done = false;
+    function finish(url, text) { if (!done) { done = true; back(url, text); } }
+
+    var polls = 0;
+    function poll() {
+      if (done || polls++ > 150) return;            // ~10 min ceiling
+      fetch('/smepay/status?slug=' + encodeURIComponent(SLUG))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.paid) finish(RETURN_URL, 'Payment successful! Taking you back to Ping…');
+          else setTimeout(poll, 4000);
+        })
+        .catch(function () { setTimeout(poll, 4000); });
+    }
+    // Check immediately whenever the tab regains focus — that is the moment the
+    // user comes back from their UPI app, and the usual point payment completed.
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !done) poll();
+    });
+
     function launch() {
       retry.style.display = 'none';
       if (!window.smepayCheckout) {
@@ -162,21 +186,47 @@ function buildApp() {
       msg.textContent = 'Complete the payment in the window above.';
       window.smepayCheckout({
         slug: SLUG,
-        onSuccess: function () { back(RETURN_URL, 'Payment successful! Taking you back to Ping…'); },
+        onSuccess: function () { finish(RETURN_URL, 'Payment successful! Taking you back to Ping…'); },
         onFailure: function () {
+          if (done) return;
           msg.innerHTML = '<span class="err">Payment was not completed.</span>';
           retry.style.display = 'inline-block';
-          // Leave the user a way back even if they do not retry.
-          setTimeout(function () {
-            if (retry.style.display !== 'none') window.location.href = FAIL_URL;
-          }, 8000);
+          // Keep polling anyway — "closed" often just means they switched to a
+          // UPI app, and the payment may still land.
+          setTimeout(poll, 3000);
         },
       });
+      setTimeout(poll, 5000);
     }
     window.addEventListener('load', function () { setTimeout(launch, 300); });
   </script>
 </body>
 </html>`);
+  });
+
+  // Lets the hosted checkout page above poll for completion itself, instead of
+  // relying only on the widget's onSuccess message. On mobile the browser tab
+  // is backgrounded while the user is inside their UPI app, and a suspended
+  // page can miss that postMessage entirely — leaving someone who has paid
+  // staring at a browser. Polling means the return fires either way.
+  app.get('/smepay/status', async (req, res) => {
+    const slug = String(req.query.slug || '');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(slug)) {
+      return res.status(400).json({ ok: false, paid: false });
+    }
+    try {
+      const payment = await Payment.findOne({ gateway: 'smepay', gatewayOrderId: slug })
+        .select('_id')
+        .lean();
+      if (!payment) return res.json({ ok: true, paid: false });
+
+      const { payment: fresh, paid } = await smepayService.confirmPayment(payment._id);
+      if (paid && fresh) await grantPaidEntitlement(fresh);
+      return res.json({ ok: true, paid });
+    } catch {
+      // Never surface gateway trouble here — the page just keeps polling.
+      return res.json({ ok: true, paid: false });
+    }
   });
 
   // ── Hosted Razorpay checkout page (opened via expo-web-browser) ─────────────
