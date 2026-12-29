@@ -32,6 +32,11 @@ const PaymentSchema = new mongoose.Schema(
     discountMinor: { type: Number, default: 0 },
 
     status: { type: String, enum: PAYMENT_STATUS, default: 'created', index: true },
+    // Set the moment this payment's entitlement (plan activation / ad go-live)
+    // is granted. Gateways retry webhooks — Razorpay on failure, SMEPay for up
+    // to 12 hours — and without this a retry activates the plan a second time
+    // and extends the expiry for free. Claimed atomically, never by hand.
+    grantedAt: { type: Date, default: null },
     refund: { type: RefundSchema, default: null },
 
     rawCreate: { type: mongoose.Schema.Types.Mixed, default: null },

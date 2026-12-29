@@ -10,7 +10,7 @@ const ACTIVITY_TYPES = [
   'sport', 'food', 'music', 'study', 'outdoor', 'gaming', 'meetup', 'other',
 ];
 const ACTIVITY_VIBES = ['cozy', 'fun', 'exciting', 'chill', 'networking', 'fitness'];
-const ACTIVITY_EVENT_TYPES = ['joined', 'left', 'on_my_way', 'arrived', 'cancelled'];
+const ACTIVITY_EVENT_TYPES = ['joined', 'left', 'removed', 'on_my_way', 'arrived', 'cancelled'];
 
 const CHAT_ROOM_KIND = ['dm', 'activity', 'squad'];
 const MESSAGE_TYPE = ['text', 'image', 'location', 'system'];
@@ -27,7 +27,7 @@ const AD_EVENT_TYPE = [
 ];
 
 const PAYMENT_STATUS = ['created', 'attempted', 'paid', 'failed', 'refunded'];
-const PAYMENT_GATEWAY = ['razorpay'];
+const PAYMENT_GATEWAY = ['razorpay', 'smepay'];
 const PAYMENT_PURPOSE = ['ad', 'subscription'];
 
 /** User-facing subscription tiers */

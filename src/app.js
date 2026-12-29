@@ -14,6 +14,43 @@ const Payment = require('./models/Payment');
 const Ad = require('./models/Ad');
 const { AD_TIER_SPECS } = require('./utils/enums');
 const subscriptionService = require('./services/subscriptionService');
+const smepayService = require('./services/smepayService');
+const couponService = require('./services/couponService');
+
+/**
+ * Gives the user what a paid Payment row entitles them to.
+ *
+ * Shared by every gateway's webhook so a plan bought through SMEPay and one
+ * bought through Razorpay are granted identically. Idempotent: activating an
+ * already-active plan extends it from its own expiry, and an ad already live
+ * is left alone, so a webhook retry cannot double-grant.
+ */
+async function grantPaidEntitlement(payment) {
+  // Claim the grant atomically. Both gateways retry webhooks, and a second
+  // activateSubscription() would extend the expiry again from its own end date
+  // — free subscription time for anyone who can make us 5xx. findOneAndUpdate
+  // on grantedAt:null means exactly one caller ever wins, even concurrently.
+  const claimed = await Payment.findOneAndUpdate(
+    { _id: payment._id, grantedAt: null },
+    { $set: { grantedAt: new Date() } },
+    { new: true },
+  );
+  if (!claimed) return; // already granted by an earlier delivery
+
+  if (payment.purpose === 'subscription' && payment.planId) {
+    await subscriptionService.activateSubscription(payment.userId, payment.planId);
+    await couponService.redeemForPayment(payment);
+    return;
+  }
+
+  const ad = await Ad.findOne({ paymentId: payment._id, status: { $ne: 'live' } });
+  if (!ad) return;
+  const now = new Date();
+  ad.status = 'live';
+  ad.startsAt = now;
+  ad.expiresAt = new Date(now.getTime() + AD_TIER_SPECS[ad.tier].durationHours * 3_600_000);
+  await ad.save();
+}
 
 function buildApp() {
   const app = express();
@@ -39,22 +76,7 @@ function buildApp() {
       try {
         const sig = req.headers['x-razorpay-signature'] || '';
         const payment = await paymentService.handleWebhookCapture(req.body, sig);
-        if (payment) {
-          if (payment.purpose === 'subscription' && payment.planId) {
-            await subscriptionService.activateSubscription(payment.userId, payment.planId);
-            await require('./services/couponService').redeemForPayment(payment);
-          } else {
-            // Flip the ad to live if not already
-            const ad = await Ad.findOne({ paymentId: payment._id, status: { $ne: 'live' } });
-            if (ad) {
-              const now = new Date();
-              ad.status = 'live';
-              ad.startsAt = now;
-              ad.expiresAt = new Date(now.getTime() + AD_TIER_SPECS[ad.tier].durationHours * 3_600_000);
-              await ad.save();
-            }
-          }
-        }
+        if (payment) await grantPaidEntitlement(payment);
         res.json({ ok: true });
       } catch (err) {
         console.error('[webhook]', err.message);
@@ -62,6 +84,11 @@ function buildApp() {
       }
     },
   );
+
+  // ── SMEPay webhook ──────────────────────────────────────────────────────────
+  // SMEPay signs nothing, so the body is only a hint that something changed.
+  // confirmPayment() re-checks with their status API before anything is granted.
+  // Needs express.json, so it is mounted after it — see further down.
 
   // ── Hosted Razorpay checkout page (opened via expo-web-browser) ─────────────
   app.get('/pay', (req, res) => {
@@ -186,6 +213,35 @@ function buildApp() {
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true, service: 'ping-api', env: env.NODE_ENV });
+  });
+
+  // ── SMEPay webhook ──────────────────────────────────────────────────────────
+  // Fires on final statuses only (SUCCESS / FAILED / REFUNDED). The body is NOT
+  // signed, so it is never trusted: we take only ref_id from it and confirm the
+  // real status with SMEPay before granting anything.
+  //
+  // Always answers 200 once the callback is understood. SMEPay retries on 5xx
+  // (1m, 5m, 25m, 2h, 12h) and gives up on 4xx, so a transient failure on our
+  // side must return 5xx to earn a retry, while an unknown order must not.
+  app.post('/smepay/webhook', async (req, res) => {
+    const refId = req.body?.ref_id;
+    if (!refId) return res.status(400).json({ ok: false, error: 'missing ref_id' });
+
+    try {
+      const { payment, paid } = await smepayService.confirmPayment(refId);
+      if (!payment) {
+        // Unknown order — retrying will never help.
+        console.warn('[smepay] callback for unknown ref_id', refId);
+        return res.json({ ok: true, ignored: true });
+      }
+
+      if (paid) await grantPaidEntitlement(payment);
+      return res.json({ ok: true });
+    } catch (err) {
+      // Our problem (SMEPay unreachable, DB down) — ask for the retry.
+      console.error('[smepay] callback failed', refId, err.message);
+      return res.status(502).json({ ok: false, error: 'confirmation failed' });
+    }
   });
 
   app.use('/api/v1', v1Routes);

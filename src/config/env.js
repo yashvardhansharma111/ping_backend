@@ -44,6 +44,14 @@ function readEnv() {
     DEMO_PHONE: process.env.DEMO_PHONE || '',
     DEMO_OTP: process.env.DEMO_OTP || '',
 
+    // --- SMEPay (smepay.io) ---
+    // PAYMENT_GATEWAY selects which gateway new orders use: 'smepay' | 'razorpay'.
+    // Razorpay is left wired up so switching back is one env var.
+    PAYMENT_GATEWAY: process.env.PAYMENT_GATEWAY || 'razorpay',
+    SMEPAY_CLIENT_ID: process.env.SMEPAY_CLIENT_ID || '',
+    SMEPAY_CLIENT_SECRET: process.env.SMEPAY_CLIENT_SECRET || '',
+    SMEPAY_ENV: process.env.SMEPAY_ENV === 'live' ? 'live' : 'test',
+
     R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID || '',
     R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID || '',
     R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY || '',

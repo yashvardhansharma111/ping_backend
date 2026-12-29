@@ -6,6 +6,7 @@ const env = require('../config/env');
 const Payment = require('../models/Payment');
 const User = require('../models/User');
 const paymentService = require('../services/paymentService');
+const smepayService = require('../services/smepayService');
 const subscriptionService = require('../services/subscriptionService');
 const couponService = require('../services/couponService');
 const { SUBSCRIPTION_PLANS } = require('../utils/enums');
@@ -39,11 +40,56 @@ const featuredCoupon = asyncHandler(async (_req, res) => {
   res.json({ ok: true, coupon: await couponService.featuredCoupon() });
 });
 
+// How stale a pending SMEPay order must be before this endpoint re-checks it.
+// The app polls every ~3s after checkout, so this throttles us to roughly one
+// SMEPay call per 6s per user instead of one per poll.
+const RECONCILE_AFTER_MS = 6000;
+// Past this, the order is almost certainly abandoned; stop paying for lookups.
+const RECONCILE_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Safety net for a webhook that never arrived.
+ *
+ * SMEPay's callback is the normal activation path, but it is fire-and-forget
+ * from our side — a misconfigured callback_url or a 12-hour retry backoff would
+ * otherwise leave someone who has genuinely paid with nothing. The app already
+ * polls this endpoint after checkout, so confirming here closes that gap
+ * without any client change.
+ */
+async function reconcilePendingSmepay(userId) {
+  if (env.PAYMENT_GATEWAY !== 'smepay') return false;
+
+  const cutoff = new Date(Date.now() - RECONCILE_WINDOW_MS);
+  const pending = await Payment.findOne({
+    userId,
+    gateway: 'smepay',
+    status: 'created',
+    createdAt: { $gte: cutoff },
+    updatedAt: { $lte: new Date(Date.now() - RECONCILE_AFTER_MS) },
+  }).sort({ createdAt: -1 });
+  if (!pending) return false;
+
+  try {
+    const { payment, paid } = await smepayService.confirmPayment(pending._id);
+    if (paid && payment) {
+      await subscriptionService.activateSubscription(payment.userId, payment.planId);
+      await couponService.redeemForPayment(payment);
+      return true;
+    }
+  } catch (err) {
+    // Never let a gateway hiccup break the subscription screen.
+    console.warn('[smepay] reconcile failed', String(pending._id), err.message);
+  }
+  return false;
+}
+
 // GET /api/v1/subscriptions/me
 const getMine = asyncHandler(async (req, res) => {
+  const activated = await reconcilePendingSmepay(req.userId);
+
   const user = await User.findById(req.userId);
   if (!user) throw AppError.notFound('user_not_found');
-  res.json({ ok: true, subscription: subscriptionService.subscriptionSnapshot(user) });
+  res.json({ ok: true, subscription: subscriptionService.subscriptionSnapshot(user), activated });
 });
 
 // POST /api/v1/subscriptions/coupon/preview  body: { code, planId }
@@ -111,25 +157,43 @@ const createOrder = asyncHandler(async (req, res) => {
   }
 
   const chargeMinor = Math.max(GATEWAY_MIN_MINOR, amountMinor);
-  const { payment, order } = await paymentService.createOrder({
-    userId: req.userId,
-    adId: null,
-    amountMinor: chargeMinor,
-    purpose: 'subscription',
-    planId: plan.planId,
-    notes: { purpose: 'subscription', planId: plan.planId, userId: String(req.userId), coupon: coupon?.code ?? '' },
-  });
+
+  // Both gateways end in the same place: a hosted checkout URL the app opens
+  // in the browser. The client is gateway-agnostic and only reads checkoutUrl.
+  let payment;
+  let order = null;
+  let checkoutUrl;
+
+  if (env.PAYMENT_GATEWAY === 'smepay') {
+    const user = await User.findById(req.userId).select('displayName email phone').lean();
+    ({ payment, checkoutUrl } = await smepayService.createOrder({
+      userId: req.userId,
+      amountMinor: chargeMinor,
+      purpose: 'subscription',
+      planId: plan.planId,
+      customer: { name: user?.displayName, email: user?.email, phone: user?.phone },
+    }));
+  } else {
+    ({ payment, order } = await paymentService.createOrder({
+      userId: req.userId,
+      adId: null,
+      amountMinor: chargeMinor,
+      purpose: 'subscription',
+      planId: plan.planId,
+      notes: { purpose: 'subscription', planId: plan.planId, userId: String(req.userId), coupon: coupon?.code ?? '' },
+    }));
+    checkoutUrl =
+      `${env.API_BASE_URL}/pay?orderId=${encodeURIComponent(order.id)}` +
+      `&amount=${order.amount}&keyId=${encodeURIComponent(order.keyId)}` +
+      `&purpose=subscription&planId=${encodeURIComponent(plan.planId)}` +
+      `&name=${encodeURIComponent(plan.label)}`;
+  }
+
   if (coupon) {
     payment.couponCode = coupon.code;
     payment.discountMinor = discountMinor;
     await payment.save();
   }
-
-  const checkoutUrl =
-    `${env.API_BASE_URL}/pay?orderId=${encodeURIComponent(order.id)}` +
-    `&amount=${order.amount}&keyId=${encodeURIComponent(order.keyId)}` +
-    `&purpose=subscription&planId=${encodeURIComponent(plan.planId)}` +
-    `&name=${encodeURIComponent(plan.label)}`;
 
   res.json({
     ok: true,

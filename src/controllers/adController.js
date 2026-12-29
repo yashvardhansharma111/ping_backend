@@ -3,12 +3,15 @@ const AppError = require('../utils/AppError');
 const v = require('../utils/validate');
 const { AD_TIER, AD_TIER_SPECS, AD_CATEGORY } = require('../utils/enums');
 
+const env = require('../config/env');
 const Ad = require('../models/Ad');
 const AdEvent = require('../models/AdEvent');
 const AdAnalyticsDaily = require('../models/AdAnalyticsDaily');
 const Payment = require('../models/Payment');
+const User = require('../models/User');
 const WantToVisit = require('../models/WantToVisit');
 const paymentService = require('../services/paymentService');
+const smepayService = require('../services/smepayService');
 
 const EARTH_RADIUS_M = 6378137;
 
@@ -116,16 +119,37 @@ const createPaymentOrder = asyncHandler(async (req, res) => {
   }
 
   const spec = AD_TIER_SPECS[ad.tier];
-  const { payment, order } = await paymentService.createOrder({
-    userId: req.userId,
-    adId: ad._id,
-    amountMinor: spec.priceMinor,
-    notes: { tier: ad.tier, businessName: ad.businessName },
-  });
+
+  let payment;
+  let order = null;
+  let checkoutUrl = null;
+
+  if (env.PAYMENT_GATEWAY === 'smepay') {
+    const user = await User.findById(req.userId).select('displayName email phone').lean();
+    ({ payment, checkoutUrl } = await smepayService.createOrder({
+      userId: req.userId,
+      adId: ad._id,
+      amountMinor: spec.priceMinor,
+      purpose: 'ad',
+      customer: {
+        name: ad.businessName || user?.displayName,
+        email: user?.email,
+        phone: ad.contactPhone || user?.phone,
+      },
+    }));
+  } else {
+    ({ payment, order } = await paymentService.createOrder({
+      userId: req.userId,
+      adId: ad._id,
+      amountMinor: spec.priceMinor,
+      notes: { tier: ad.tier, businessName: ad.businessName },
+    }));
+  }
+
   ad.paymentId = payment._id;
   await ad.save();
 
-  res.json({ ok: true, payment, order });
+  res.json({ ok: true, payment, order, checkoutUrl });
 });
 
 // POST /api/v1/ads/:id/verify-payment
