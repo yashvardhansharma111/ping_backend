@@ -104,14 +104,15 @@ function buildApp() {
       return res.status(400).type('text/plain').send('Invalid or missing slug');
     }
 
+    // Matches android.package in the app's app.json. Used to build the
+    // intent:// URL, which is the only reliable way back from Chrome.
+    const ANDROID_PACKAGE = 'com.ping.now.app';
+
     // Never reflect caller-supplied text into the page; pick from a fixed map.
-    const RETURNS = {
-      subscription: 'ping://subscription?paid=1',
-      ad: 'ping://ads?paid=1',
-    };
+    // Paths only — the page builds the scheme/intent URL per platform.
+    const RETURNS = { subscription: 'subscription', ad: 'ads' };
     const purpose = RETURNS[req.query.purpose] ? req.query.purpose : 'subscription';
-    const returnUrl = RETURNS[purpose];
-    const failUrl = `${returnUrl.split('?')[0]}?paid=0`;
+    const returnPath = RETURNS[purpose];
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(`<!DOCTYPE html>
@@ -129,27 +130,47 @@ function buildApp() {
     .logo{font-size:30px;font-weight:800;letter-spacing:-1px}
     .logo span{color:#A78BFA}
     .msg{font-size:15px;color:#9490C0;line-height:1.5;max-width:320px}
-    button{margin-top:6px;height:50px;padding:0 28px;background:#7C3AED;color:#fff;border:none;
-      border-radius:12px;font-size:16px;font-weight:700;cursor:pointer}
+    button,.btn{margin-top:6px;height:50px;padding:0 28px;background:#7C3AED;color:#fff;border:none;
+      border-radius:12px;font-size:16px;font-weight:700;cursor:pointer;display:inline-flex;
+      align-items:center;justify-content:center;text-decoration:none}
     .err{color:#EF4444;font-size:14px}
   </style>
 </head>
 <body>
   <div class="logo">ping<span>.</span></div>
   <div class="msg" id="msg">Opening secure UPI checkout…</div>
+  <a id="openApp" style="display:none" class="btn">Open Ping</a>
   <button id="retry" style="display:none" onclick="launch()">Try again</button>
   <script>
     var SLUG = ${JSON.stringify(slug)};
-    var RETURN_URL = ${JSON.stringify(returnUrl)};
-    var FAIL_URL = ${JSON.stringify(failUrl)};
+    var RETURN_PATH = ${JSON.stringify(returnPath)};
+    var ANDROID_PKG = ${JSON.stringify(ANDROID_PACKAGE)};
     var msg = document.getElementById('msg');
     var retry = document.getElementById('retry');
+    var openBtn = document.getElementById('openApp');
 
-    function back(url, text) {
+    // Android Chrome refuses to follow a custom scheme from script without a
+    // user gesture, which is why the automatic return was being swallowed.
+    // intent:// is the documented way in and carries the package explicitly.
+    function appUrl(paid) {
+      var q = paid ? '?paid=1' : '?paid=0';
+      if (/Android/i.test(navigator.userAgent)) {
+        return 'intent://' + RETURN_PATH + q +
+               '#Intent;scheme=ping;package=' + ANDROID_PKG + ';end';
+      }
+      return 'ping://' + RETURN_PATH + q;
+    }
+
+    function back(paid, text) {
+      var url = appUrl(paid);
       msg.textContent = text;
       retry.style.display = 'none';
-      // Hand control back to the app; it re-checks the subscription on return.
-      setTimeout(function () { window.location.href = url; }, 700);
+      // Always surface the button: a tap is a real gesture, so it works even
+      // where the automatic hop is blocked. This is the guaranteed path back.
+      openBtn.href = url;
+      openBtn.style.display = 'inline-block';
+      // Best effort automatic return; harmless if the browser ignores it.
+      setTimeout(function () { window.location.href = url; }, 400);
     }
 
     // Belt and braces. The widget's onSuccess can be missed: on mobile this tab
@@ -157,7 +178,7 @@ function buildApp() {
     // page may never receive that postMessage. Poll the server too, so the
     // return to the app happens whichever signal arrives first.
     var done = false;
-    function finish(url, text) { if (!done) { done = true; back(url, text); } }
+    function finish(paid, text) { if (!done) { done = true; back(paid, text); } }
 
     var polls = 0;
     function poll() {
@@ -165,7 +186,7 @@ function buildApp() {
       fetch('/smepay/status?slug=' + encodeURIComponent(SLUG))
         .then(function (r) { return r.json(); })
         .then(function (d) {
-          if (d && d.paid) finish(RETURN_URL, 'Payment successful! Taking you back to Ping…');
+          if (d && d.paid) finish(true, 'Payment successful!');
           else setTimeout(poll, 4000);
         })
         .catch(function () { setTimeout(poll, 4000); });
@@ -186,13 +207,15 @@ function buildApp() {
       msg.textContent = 'Complete the payment in the window above.';
       window.smepayCheckout({
         slug: SLUG,
-        onSuccess: function () { finish(RETURN_URL, 'Payment successful! Taking you back to Ping…'); },
+        onSuccess: function () { finish(true, 'Payment successful!'); },
         onFailure: function () {
           if (done) return;
           msg.innerHTML = '<span class="err">Payment was not completed.</span>';
           retry.style.display = 'inline-block';
           // Keep polling anyway — "closed" often just means they switched to a
           // UPI app, and the payment may still land.
+          openBtn.href = appUrl(false);
+          openBtn.style.display = 'inline-block';
           setTimeout(poll, 3000);
         },
       });
