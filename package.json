@@ -24,8 +24,7 @@
     "morgan": "^1.10.0",
     "multer": "^2.2.0",
     "node-cache": "^5.1.2",
-    "razorpay": "^2.9.6",
-    "smepay-node": "0.1.1"
+    "razorpay": "^2.9.6"
   },
   "devDependencies": {
     "nodemon": "^3.1.4"
